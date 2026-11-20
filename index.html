@@ -348,6 +348,14 @@ function hcOptimoEfectivo(semana,base){return hcOptimoOverride.has(Number(semana
 function metricasSemana(w,optBase){const hcOpt=hcOptimoEfectivo(w.semana,optBase);const horas=Math.max(0,Number(horasSemana(w.semana))||0);const unidades=Math.max(0,Number(w.unidades)||0);const sam=Math.max(0,Number(w.samPond)||0);const minutos=Math.max(0,Number(w.minutos)||0);const eficiencia=(hcOpt>0&&horas>0)?(minutos/(60*horas*hcOpt))*100:0;const costoUnit=(unidades>0)?(hcOpt*horas*COSTO_HORA)/unidades:0;return {hcOpt,horas,unidades,sam,minutos,eficiencia,costoUnit};}
 function scheduleBackendSync(delay=900){clearTimeout(backendSyncTimer);backendSyncTimer=setTimeout(()=>sincronizarBackendMOD({quiet:true}),delay);}
 
+function semanasCronologicas(datos) {
+  const fechas = new Map();
+  for (const fila of datos) {
+    const fecha = fila.fecha.getTime();
+    fechas.set(fila.semana, Math.min(fechas.get(fila.semana) ?? Infinity, fecha));
+  }
+  return [...fechas.keys()].sort((a, b) => fechas.get(a) - fechas.get(b));
+}
 function weekNumber(d){const date=new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()));date.setUTCDate(date.getUTCDate()+4-(date.getUTCDay()||7));const yearStart=new Date(Date.UTC(date.getUTCFullYear(),0,1));return Math.ceil((((date-yearStart)/86400000)+1)/7);}
 function parseDate(v){
   if(!v)return null;
@@ -401,7 +409,7 @@ function procesarWorkbook(wb){
     rows.push({clienteOriginal:cliente,cliente:m.grupo,sam:m.sam,samBase:m.base,semana:sem,fecha,diaLaboral:dia,unidades,empaque:formatoNuevo?'ARCHIVO EMPAQUE ESPECIAL':empaque,minutos:unidades*m.sam});
   }
   if(!rows.length){setMessage('No se encontraron filas válidas. El archivo debe contener CLIENTE, UNIDADES y EXDATE (o EXPORTACION ACTUAL en el formato anterior).', 'error');return;}
-  const semanas=[...new Set(rows.map(r=>r.semana))].sort((a,b)=>a-b).slice(0,8);
+  const semanas=semanasCronologicas(rows).slice(0,8);
   rows=rows.filter(r=>semanas.includes(r.semana));
   llenarFiltros();aplicarFiltros();
   const formatoTxt=formatoNuevo?'formato EXDATE':'formato anterior';
@@ -459,6 +467,7 @@ function distributeInteger(total,weights){
   return vals;
 }
 function agrupar(data){
+  const semanas = semanasCronologicas(data);
   const map=new Map();
   for(const r of data){
     const k=r.semana+'||'+r.cliente;
@@ -467,7 +476,7 @@ function agrupar(data){
     o.unidades+=r.unidades;o.minutosOriginales+=r.unidades*r.sam;o.samBase=o.samBase||r.samBase;o.empaques.add(String(r.empaque||''));o.originales.add(r.clienteOriginal);
     const d=Number(r.diaLaboral)||diaLaboral(r.fecha);o.unidadesDiaBase[d]=(o.unidadesDiaBase[d]||0)+r.unidades;
   }
-  const sems=[...new Set(data.map(r=>r.semana))].sort((a,b)=>a-b);
+  const sems=semanasCronologicas(data);
   const clientes=[...new Set(data.map(r=>r.cliente))].sort();
   for(const sem of sems){for(const cliente of clientes){const k=sem+'||'+cliente;if(!map.has(k)){const d=samDefaultCliente(cliente);map.set(k,{semana:sem,cliente,unidades:0,minutosOriginales:0,samBase:d.base,empaques:new Set(),originales:new Set([cliente]),samOriginal:d.sam,synthetic:true,unidadesDiaBase:{1:0,2:0,3:0,4:0,5:0}});}}}
   for(const k of dailyUnitsOverride.keys()){
@@ -488,7 +497,7 @@ function agrupar(data){
     o.hcSem=hcActivos.length?hcActivos.reduce((a,b)=>a+b,0)/hcActivos.length:0;
     const horasCosto=Object.keys(o.unidadesDia).reduce((sum,d)=>sum+(o.unidadesDia[d]>0?horasDia(o.semana,d):0),0);
     o.horasCosto=horasCosto;o.costo=(o.hcSem*horasCosto*COSTO_HORA)/Math.max(o.unidades,1);o.editKey=key;return o;
-  }).sort((a,b)=>a.semana-b.semana||a.cliente.localeCompare(b.cliente,'es'));
+  }).sort((a,b)=>semanas.indexOf(a.semana)-semanas.indexOf(b.semana)||a.cliente.localeCompare(b.cliente,'es'));
 }
 function setWeeklyUnitsProportional(key,newTotal){
   const [semTxt,cliente]=String(key).split('||');const sem=Number(semTxt);if(!sem||!cliente)return;
@@ -510,16 +519,17 @@ function setClientDayUnits(sem,cliente,dia,newUnits){
   const g=agrupar(filtered.length?filtered:rows).find(x=>x.semana===sem&&x.cliente===cliente)||agrupar(rows).find(x=>x.semana===sem&&x.cliente===cliente);
   if(g)unidadesOverride.set(g.editKey,g.unidades);
 }
-function llenarFiltros(){const fs=document.getElementById('filtroSemana'), fc=document.getElementById('filtroCliente');fs.innerHTML='<option value="">Todas las semanas</option>'+[...new Set(rows.map(r=>r.semana))].sort((a,b)=>a-b).map(s=>`<option value="${s}">WK${s}</option>`).join('');fc.innerHTML='<option value="">Todos los clientes</option>'+[...new Set(rows.map(r=>r.cliente))].sort().map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');}
+function llenarFiltros(){const fs=document.getElementById('filtroSemana'), fc=document.getElementById('filtroCliente');fs.innerHTML='<option value="">Todas las semanas</option>'+semanasCronologicas(rows).map(s=>`<option value="${s}">WK${s}</option>`).join('');fc.innerHTML='<option value="">Todos los clientes</option>'+[...new Set(rows.map(r=>r.cliente))].sort().map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');}
 function aplicarFiltros(){const sem=document.getElementById('filtroSemana').value, cli=document.getElementById('filtroCliente').value, txt=norm(document.getElementById('filtroTexto').value);filtered=rows.filter(r=>(!sem||String(r.semana)===sem)&&(!cli||r.cliente===cli)&&(!txt||norm(r.cliente).includes(txt)||norm(r.clienteOriginal).includes(txt)));render();}
 function resumenSemanal(data){
+  const semanas = semanasCronologicas(data);
   const m=new Map();
   for(const o of agrupar(data)){
     let w=m.get(o.semana);if(!w){w={semana:o.semana,unidades:0,minutos:0,hc:0,costo:0,clientes:new Set(),dias:{1:{unidades:0,minutos:0,hc:0},2:{unidades:0,minutos:0,hc:0},3:{unidades:0,minutos:0,hc:0},4:{unidades:0,minutos:0,hc:0},5:{unidades:0,minutos:0,hc:0}}};m.set(o.semana,w);}
     w.unidades+=o.unidades;w.minutos+=o.minutos;w.clientes.add(o.cliente);
     for(let d=1;d<=5;d++){w.dias[d].unidades+=o.unidadesDia[d]||0;w.dias[d].minutos+=(o.unidadesDia[d]||0)*o.samPond;w.dias[d].hc+=o.hcDias[d]||0;}
   }
-  return [...m.values()].sort((a,b)=>a.semana-b.semana).map(w=>{
+  return [...m.values()].sort((a,b)=>semanas.indexOf(a.semana)-semanas.indexOf(b.semana)).map(w=>{
     const activos=[1,2,3,4,5].filter(d=>w.dias[d].unidades>0);w.hc=activos.length?activos.reduce((s,d)=>s+w.dias[d].hc,0)/activos.length:0;
     w.horasCosto=activos.reduce((s,d)=>s+horasDia(w.semana,d),0);w.samPond=w.unidades?w.minutos/w.unidades:0;w.costoUnit=w.unidades?(hcActual*w.horasCosto*COSTO_HORA)/w.unidades:0;return w;
   });
@@ -645,7 +655,7 @@ function renderResumenVisual(grupos,semanas){
   const totalCostoOpt=semanas.reduce((sum,w)=>sum+(semMetrics[w.semana].hcOpt*semMetrics[w.semana].horas*COSTO_HORA),0);
   const totalUnidades=semanas.reduce((s,w)=>s+(w.unidades||0),0);
   document.getElementById('balanceVisualCards').innerHTML=`<div class="balance-visual-card"><span>Mayor carga semanal</span><strong>${semanas.length?Math.max(...semanas.map(w=>w.hc)).toFixed(1):'0.0'}</strong><em>HC solicitado semanal</em></div><div class="balance-visual-card"><span>HC óptimo promedio</span><strong>${optProm.toFixed(1)}</strong><em>Editable por semana</em></div><div class="balance-visual-card"><span>Eficiencia proyectada</span><strong>${pctFmt(effProm)}</strong><em>Demanda / capacidad con HC óptimo</em></div><div class="balance-visual-card"><span>Costo unitario prom.</span><strong>${totalUnidades?money(totalCostoOpt/totalUnidades):'$0.0000'}</strong><em>Calculado con HC óptimo</em></div>`;
-  const sems=[...new Set(filtered.map(r=>r.semana))].sort((a,b)=>a-b);
+  const sems=semanasCronologicas(filtered);
   const clientes=[...new Set(filtered.map(r=>r.cliente))].sort();
   let html='';
   html+='<table class="balance-visual-table resumen-editable"><thead><tr><th class="cliente-cell">Cliente</th>'+sems.map(s=>`<th><div class="resumen-week-head"><span class="resumen-week-title">WK${s}</span><label class="resumen-hours-wrap"><input class="resumen-hours-input" data-semana="${s}" type="number" min="1" step="0.5" value="${horasSemana(s).toFixed(1)}"> h</label><span class="resumen-week-sub">UNID · HC</span></div></th>`).join('')+'<th>Prom.</th></tr></thead><tbody>';
